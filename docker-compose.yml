@@ -1,0 +1,137 @@
+services:
+
+  kafka:
+    container_name: kafka
+    image: apache/kafka:latest
+    environment:
+      - KAFKA_PROCESS_ROLES=broker,controller
+      - KAFKA_NODE_ID=0
+      - KAFKA_LISTENERS=PLAINTEXT://:9092,EXTERNAL://:9094,CONTROLLER://:9093
+      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      - KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT
+      - KAFKA_CONTROLLER_QUORUM_VOTERS=0@kafka:9093
+      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_NUM_PARTITIONS=1
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
+      - KAFKA_HEAP_OPTS=-Xms256m -Xmx512m
+      - KAFKA_JVM_PERFORMANCE_OPTS=-XX:MaxRAMPercentage=60
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    ports:
+      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:9094:9094"
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      - kafka
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - KAFKA_CLUSTERS_0_NAME=sid45
+      - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092
+      - JAVA_TOOL_OPTIONS=-Xms64m -Xmx192m
+
+  spark-master:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    image: sidi-spark:3.5.3-py311
+    container_name: spark-master
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    ports:
+      - "127.0.0.1:7077:7077"
+      - "127.0.0.1:8081:8080"
+      - "127.0.0.1:4040:4040"
+    volumes:
+      - ./spark:/opt/spark/conf
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./spark-logs:/opt/spark/event-logs   
+    environment:
+      - SPARK_DAEMON_MEMORY=512m
+      - PYSPARK_PYTHON=/usr/bin/python3.11
+      - SPARK_EVENTLOG_ENABLED=true
+      - SPARK_EVENTLOG_DIR=/opt/spark/event-logs
+
+  spark-worker-1:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    image: sidi-spark:3.5.3-py311
+    container_name: spark-worker-1
+    depends_on:
+      - spark-master
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - spark://spark-master:7077
+      - --webui-port
+      - "8081"
+    ports:
+      - "127.0.0.1:8082:8081"
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+    environment:
+      - SPARK_DAEMON_MEMORY=1024m
+      - PYSPARK_PYTHON=/usr/bin/python3.11
+
+  jupyter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: spark-lab-jupyter
+    container_name: jupyter
+    depends_on:
+      - spark-master
+      - kafka
+    ports:
+      - "127.0.0.1:8888:8888"
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - JUPYTER_TOKEN=ChangeMeStrong
+      - SPARK_MASTER=spark://spark-master:7077
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - PYSPARK_SUBMIT_ARGS=--conf spark.eventLog.enabled=true --conf spark.eventLog.dir=/opt/spark/event-logs --conf spark.driver.memory=1024m --conf spark.executor.memory=1024m --conf spark.sql.shuffle.partitions=4 --master spark://spark-master:7077 pyspark-shell
+    volumes:
+      - ./notebooks:/home/jovyan/work
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./spark-logs:/opt/spark/event-logs   
+
+  spark-history:
+    image: sidi-spark:3.5.3-py311
+    container_name: spark-history
+    depends_on:
+      - spark-master
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer
+    ports:
+      - "18080:18080"
+    volumes:
+      - ./spark-logs:/opt/spark/event-logs
+
+  generator:
+    build: ./generator
+    container_name: transaction-generator
+    depends_on:
+      - kafka
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+    restart: unless-stopped
+
+volumes:
+  kafka_data:

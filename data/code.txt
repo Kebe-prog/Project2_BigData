@@ -1,0 +1,5 @@
+```bash id="xv9y8e"
+docker exec -it spark-master bash
+cd /workspace/data
+spark-submit baseline_analysis.py
+```
